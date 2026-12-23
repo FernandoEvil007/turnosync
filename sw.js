@@ -1,4 +1,4 @@
-const CACHE_NAME = 'turnosync-pwa-v1.9.0';
+const CACHE_NAME = 'turnosync-pwa-v1.9.1';
 const ASSETS = [
   './',
   './index.html',

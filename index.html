@@ -3061,9 +3061,12 @@
             <div class="card-title"><span>Festivos de Colombia · ${MONTHS_TITLE[m]}</span><span class="badge-holiday">${monthHolidays.length}</span></div>
             ${holidaysHtml}
           </div>
-          <div class="two-col" style="margin-bottom:16px;">
+          <div class="two-col" style="margin-bottom:12px;">
             <button class="btn secondary" id="btnSumExport" type="button">Exportar mes</button>
             <button class="btn danger" id="btnClearMonth" type="button">Borrar mes</button>
+          </div>
+          <div style="text-align:center;font-size:11px;color:var(--muted);opacity:0.85;padding:4px 0 12px 0;">
+            TurnoSync · Autor: Fernando Rodríguez Bayona
           </div>
         </div>
       `;
@@ -3585,6 +3588,11 @@
           <div class="card">
             <div class="card-title"><span>Instalar en iPhone (Safari)</span></div>
             <p class="card-sub">1. Abre esta app en <strong>Safari</strong>.<br/>2. Toca el botón <strong>Compartir ↑</strong> abajo.<br/>3. Elige <strong>«Agregar a pantalla de inicio»</strong>.<br/>Quedará con ícono propio y pantalla completa, y funcionará incluso sin internet.</p>
+          </div>
+          <div class="card" style="text-align:center;">
+            <div style="font-size:15px;font-weight:800;color:var(--accent-soft);">TurnoSync</div>
+            <div style="font-size:13px;font-weight:700;color:var(--text);margin-top:4px;">Autor: Fernando Rodríguez Bayona</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;">v1.9.1 · Gestión de horarios médicos</div>
           </div>
         `;
         document.getElementById('btnSaveAliases').onclick = () => {
