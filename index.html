@@ -39,6 +39,7 @@
       padding: 0;
       width: 100%;
       height: 100%;
+      height: 100dvh;
       background: #141C20;
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -52,6 +53,7 @@
       width: 100%;
       max-width: 540px;
       height: 100%;
+      height: 100dvh;
       margin: 0 auto;
       background: var(--bg);
       position: relative;
@@ -889,6 +891,7 @@
     <!-- Hidden File Inputs -->
     <input type="file" id="fileExcelInput" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" style="display:none" />
     <input type="file" id="fileImageInput" accept="image/*" style="display:none" />
+    <input type="file" id="fileSignatureInput" accept="image/*" style="display:none" />
     <input type="file" id="fileBackupInput" accept="application/json,.json" style="display:none" />
 
     <!-- Toast -->
@@ -1054,7 +1057,12 @@
         settings: {
           userAliases: '',
           geminiApiKey: '',
-          dismissedIosTip: false
+          dismissedIosTip: false,
+          billingFullName: '',
+          billingDocumentId: '',
+          billingNit: '',
+          billingHourlyRate: 0,
+          billingSignatureDataUrl: ''
         },
         viewYear: now.getFullYear(),
         viewMonth: now.getMonth() + 1
@@ -2496,6 +2504,198 @@
       return new Blob([zipBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     }
 
+    // =========================================================================
+    // 7b. CUENTA DE COBRO HOSPITALIZACIÓN (.xlsx) — Exact v1.9.0 Template Engine
+    // =========================================================================
+    const CUENTA_COBRO_DEFAULT_RATE = 119800;
+    const CUENTA_COBRO_DEFAULT_NIT = '890324177-5';
+    const CC_DAY_COLS = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M'];
+    const CC_B1_SLOTS = [14, 15, 16].flatMap(r => CC_DAY_COLS.map(c => `${c}${r}`));
+    const CC_B2_SLOTS = [18, 19, 20].flatMap(r => CC_DAY_COLS.map(c => `${c}${r}`));
+    const CC_B3_SLOTS = [22, 23, 24].flatMap(r => CC_DAY_COLS.map(c => `${c}${r}`));
+    const CC_B4_SLOTS = [26, 27, 28].flatMap(r => CC_DAY_COLS.map(c => `${c}${r}`));
+
+    function isShiftCcenizo(s) { return normText(s.name).includes('cenizo'); }
+    function isShiftHospiCompleto(s) { const n = normText(s.name); return n.includes('hospicompleto') || n === 'hc'; }
+    function isShiftManaHospi(s) { const n = normText(s.name); return n.includes('manahospi') || n === 'mh'; }
+
+    function extractHospitalizacionBlocks(y, m, calMap, shifts, hourlyRateOverride = 0) {
+      const shiftMap = new Map(shifts.map(s => [s.id, s]));
+      const hospi8h = [];
+      const mana6h = [];
+      const cenizo2h = [];
+      const totalDays = daysInMonth(y, m);
+      for (let d = 1; d <= totalDays; d++) {
+        const a = calMap[toIso(y, m, d)];
+        if (!a) continue;
+        const dayShifts = [a.primaryShiftId, a.secondaryShiftId].map(id => id ? shiftMap.get(id) : null).filter(Boolean);
+        if (!dayShifts.length) continue;
+        const hasC = dayShifts.some(isShiftCcenizo);
+        const hasH = dayShifts.some(isShiftHospiCompleto);
+        const hasM = dayShifts.some(isShiftManaHospi);
+        if (hasC) { hospi8h.push(d); cenizo2h.push(d); }
+        else if (hasH) { hospi8h.push(d); }
+        if (hasM) mana6h.push(d);
+      }
+      const b1 = [...new Set(hospi8h)].sort((a, b) => a - b);
+      const b2 = [...new Set(mana6h)].sort((a, b) => a - b);
+      const b3 = [...new Set(cenizo2h)].sort((a, b) => a - b);
+      const totalHours = b1.length * 8 + b2.length * 6 + b3.length * 2;
+      const hospiShift = shifts.find(s => isShiftHospiCompleto(s) && s.hourlyRate > 0);
+      const hourlyRate = (hourlyRateOverride > 0 ? hourlyRateOverride : (hospiShift ? Math.round(hospiShift.hourlyRate) : CUENTA_COBRO_DEFAULT_RATE));
+      return { hospi8hDays: b1, mana6hDays: b2, cenizo2hDays: b3, totalHours, hourlyRate, totalPay: totalHours * hourlyRate };
+    }
+
+    function ccSetNumericCell(xml, ref, value) {
+      const re = new RegExp(`<c r="${ref}"(\\s+s="\\d+")?(?:\\s+[^/>]*)?(?:/>|>(?:(?!</c>).)*</c>)`);
+      const m = re.exec(xml);
+      if (!m) return xml;
+      const sAttr = m[1] || '';
+      const rep = (value === null || value === undefined) ? `<c r="${ref}"${sAttr}/>` : `<c r="${ref}"${sAttr}><v>${value}</v></c>`;
+      return xml.slice(0, m.index) + rep + xml.slice(m.index + m[0].length);
+    }
+
+    function ccSetInlineStringCell(xml, ref, value) {
+      const re = new RegExp(`<c r="${ref}"(\\s+s="\\d+")?(?:\\s+[^/>]*)?(?:/>|>(?:(?!</c>).)*</c>)`);
+      const m = re.exec(xml);
+      if (!m) return xml;
+      const sAttr = m[1] || '';
+      const rep = `<c r="${ref}"${sAttr} t="inlineStr"><is><t>${escXml(value)}</t></is></c>`;
+      return xml.slice(0, m.index) + rep + xml.slice(m.index + m[0].length);
+    }
+
+    function ccSetFormulaCell(xml, ref, formula, cachedVal) {
+      const re = new RegExp(`<c r="${ref}"(\\s+s="\\d+")?(?:\\s+[^/>]*)?(?:/>|>(?:(?!</c>).)*</c>)`);
+      const m = re.exec(xml);
+      if (!m) return xml;
+      const sAttr = m[1] || '';
+      const rep = `<c r="${ref}"${sAttr}><f>${formula}</f><v>${cachedVal}</v></c>`;
+      return xml.slice(0, m.index) + rep + xml.slice(m.index + m[0].length);
+    }
+
+    function dataUrlToUint8Array(dataUrl) {
+      if (!dataUrl || !dataUrl.includes(',')) return null;
+      const bin = atob(dataUrl.split(',')[1]);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      return u8;
+    }
+
+    async function generateCuentaCobroFromTemplate(templateArrayBuffer, y, m, calMap, shifts, profile = {}, billingDay = null) {
+      const breakdown = extractHospitalizacionBlocks(y, m, calMap, shifts, Number(profile.hourlyRate) || 0);
+      const now = new Date();
+      const dayOfBill = billingDay || ((now.getFullYear() === y && now.getMonth() + 1 === m) ? now.getDate() : daysInMonth(y, m));
+      const monthUpper = MONTHS_UPPER[m];
+      const fechaHeader = `${monthUpper} ${dayOfBill}/${y}`;
+      const entries = await unzipEntries(templateArrayBuffer);
+      const dec = new TextDecoder('utf-8');
+      const outFiles = [];
+
+      for (const [name, rawBytes] of entries.entries()) {
+        if (name === 'xl/calcChain.xml') continue;
+        let content = rawBytes;
+
+        if (name === '[Content_Types].xml') {
+          content = dec.decode(rawBytes).replace(/<Override PartName="\/xl\/calcChain\.xml"[^>]*\/>/g, '');
+        } else if (name === 'xl/_rels/workbook.xml.rels') {
+          content = dec.decode(rawBytes).replace(/<Relationship[^>]*Target="calcChain\.xml"[^>]*\/>/g, '');
+        } else if (name === 'xl/workbook.xml') {
+          content = dec.decode(rawBytes)
+            .replace(/<xr:revisionPtr[^>]*\/>/g, '')
+            .replace(/<definedNames>[\s\S]*?<\/definedNames>/g, '')
+            .replace(/<calcPr([^>]*)\/>/, '<calcPr$1 fullCalcOnLoad="1"/>');
+        } else if (name === 'docProps/app.xml') {
+          content = dec.decode(rawBytes)
+            .replace(/<HeadingPairs>[\s\S]*?<\/HeadingPairs>/g, '<HeadingPairs><vt:vector size="2" baseType="variant"><vt:variant><vt:lpstr>Hojas de cálculo</vt:lpstr></vt:variant><vt:variant><vt:i4>2</vt:i4></vt:variant></vt:vector></HeadingPairs>')
+            .replace(/<TitlesOfParts>[\s\S]*?<\/TitlesOfParts>/g, '<TitlesOfParts><vt:vector size="2" baseType="lpstr"><vt:lpstr>Cuenta de cobro</vt:lpstr><vt:lpstr>Hoja3</vt:lpstr></vt:vector></TitlesOfParts>');
+        } else if (name === 'xl/sharedStrings.xml') {
+          let ss = dec.decode(rawBytes)
+            .replace('<si><t>DICIEMBRE 20/2026</t></si>', `<si><t>${escXml(fechaHeader)}</t></si>`)
+            .replace('<si><t>DICIEMBRE</t></si>', `<si><t>${escXml(monthUpper)}</t></si>`);
+          if ((profile.fullName || '').trim()) {
+            ss = ss.replace('<si><t>FERNANDO RODRIGUEZ BAYONA</t></si>', `<si><t>${escXml(profile.fullName.trim().toUpperCase())}</t></si>`);
+          }
+          if ((profile.documentId || '').trim()) {
+            ss = ss.replace('<si><t>CC: 6662672</t></si>', `<si><t>CC: ${escXml(profile.documentId.trim())}</t></si>`);
+          }
+          if ((profile.nit || '').trim()) {
+            ss = ss.replace('<si><t>890324177-5</t></si>', `<si><t>${escXml(profile.nit.trim())}</t></si>`);
+          }
+          content = ss;
+        } else if (name === 'xl/worksheets/sheet2.xml') {
+          content = dec.decode(rawBytes)
+            .replace(/horizontalDpi="4294967295"/g, 'horizontalDpi="600"')
+            .replace(/verticalDpi="4294967295"/g, 'verticalDpi="600"');
+        } else if (name === 'xl/worksheets/sheet1.xml') {
+          let xml = dec.decode(rawBytes)
+            .replace(/ outlineLevelRow="1"/g, '')
+            .replace(/ outlineLevel="1" collapsed="1"/g, '')
+            .replace(/ outlineLevel="1"/g, '')
+            .replace(/ collapsed="1"/g, '')
+            .replace(/<autoFilter[^>]*\/>/g, '')
+            .replace(/<dataValidations[^>]*>[\s\S]*?<\/dataValidations>/g, '')
+            .replace(/horizontalDpi="4294967295"/g, 'horizontalDpi="600"')
+            .replace(/verticalDpi="4294967295"/g, 'verticalDpi="600"')
+            .replace('topLeftCell="A11"', 'topLeftCell="A1"')
+            .replace('activeCell="C46" sqref="C46"', 'activeCell="B2" sqref="B2"')
+            .replace(/<c r="N14"(?:\s+[^/>]*)?(?:\/>|>(?:(?!<\/c>).)*<\/c>)/g, '')
+            .replace('<dimension ref="B1:N1000"/>', '<dimension ref="B1:M46"/>')
+            .replace(/spans="2:14"/g, 'spans="2:13"');
+
+          const r47 = xml.indexOf('<row r="47"');
+          const sdEnd = xml.indexOf('</sheetData>');
+          if (r47 > 0 && sdEnd > r47) xml = xml.slice(0, r47) + xml.slice(sdEnd);
+
+          if ((profile.documentId || '').trim()) {
+            const digits = profile.documentId.replace(/[.\s,-]+/g, '');
+            xml = /^\d+$/.test(digits)
+              ? ccSetNumericCell(xml, 'I4', Number(digits))
+              : ccSetInlineStringCell(xml, 'I4', profile.documentId.trim());
+          }
+
+          xml = ccSetNumericCell(xml, 'C14', breakdown.hospi8hDays.length);
+          xml = ccSetNumericCell(xml, 'D15', 8);
+          CC_B1_SLOTS.forEach((ref, i) => { xml = ccSetNumericCell(xml, ref, breakdown.hospi8hDays[i] ?? null); });
+
+          xml = ccSetNumericCell(xml, 'C18', breakdown.mana6hDays.length);
+          xml = ccSetNumericCell(xml, 'D19', 6);
+          CC_B2_SLOTS.forEach((ref, i) => { xml = ccSetNumericCell(xml, ref, breakdown.mana6hDays[i] ?? null); });
+
+          xml = ccSetNumericCell(xml, 'C22', breakdown.cenizo2hDays.length);
+          xml = ccSetNumericCell(xml, 'D23', 2);
+          CC_B3_SLOTS.forEach((ref, i) => { xml = ccSetNumericCell(xml, ref, breakdown.cenizo2hDays[i] ?? null); });
+
+          xml = ccSetNumericCell(xml, 'C26', 0);
+          xml = ccSetNumericCell(xml, 'D27', 0);
+          CC_B4_SLOTS.forEach(ref => { xml = ccSetNumericCell(xml, ref, null); });
+
+          xml = ccSetNumericCell(xml, 'D34', breakdown.totalHours);
+          xml = ccSetNumericCell(xml, 'D36', breakdown.hourlyRate);
+          xml = ccSetFormulaCell(xml, 'D38', 'D34*D36', breakdown.totalPay);
+          content = xml;
+        } else if (name === 'xl/media/image1.png' && profile.signaturePngBytes) {
+          content = profile.signaturePngBytes;
+        }
+        outFiles.push({ name, content });
+      }
+      return buildZip(outFiles);
+    }
+
+    async function buildCuentaCobroBlob(y, m) {
+      const resp = await fetch('./cuenta_cobro_hospitalizacion_template.xlsx');
+      if (!resp.ok) throw new Error('No se pudo cargar la plantilla oficial de Cuenta de cobro.');
+      const tplBuf = await resp.arrayBuffer();
+      const profile = {
+        fullName: state.settings.billingFullName || '',
+        documentId: state.settings.billingDocumentId || '',
+        nit: state.settings.billingNit || '',
+        hourlyRate: Number(state.settings.billingHourlyRate) || 0,
+        signaturePngBytes: dataUrlToUint8Array(state.settings.billingSignatureDataUrl)
+      };
+      const zipBytes = await generateCuentaCobroFromTemplate(tplBuf, y, m, getCalAssignments(), state.shifts, profile);
+      return new Blob([zipBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    }
+
     async function shareOrDownload(blob, fileName, preferShare) {
       if (preferShare && navigator.canShare) {
         try {
@@ -3059,9 +3259,30 @@
     function openExportModal() {
       const y = state.viewYear, m = state.viewMonth;
       const base = `horario_${MONTHS_UPPER[m].toLowerCase()}_${y}`;
+      const ccFile = `Cuenta_de_cobro_hospitalizacion_${MONTHS_UPPER[m]}_${y}.xlsx`;
+      const activeName = (state.settings.billingFullName || '').trim() || 'FERNANDO RODRIGUEZ BAYONA';
+      const activeCc = (state.settings.billingDocumentId || '').trim() || '6662672';
+      const hasSig = !!(state.settings.billingSignatureDataUrl || '').startsWith('data:image/');
+
       openModal(`
         <div style="font-size:17px;font-weight:800;margin-bottom:4px;">Exportar ${MONTHS_TITLE[m]} ${y}</div>
         <p class="card-sub" style="margin-bottom:12px;">Comparte por WhatsApp / correo o guarda en Archivos de tu iPhone.</p>
+        <div class="card" style="margin-bottom:8px;border-color:rgba(255,213,79,0.4);">
+          <div class="row-between" style="align-items:flex-start;">
+            <div style="flex:1;min-width:0;">
+              <strong style="color:var(--gold);">Cuenta de cobro Hospitalización (.xlsx)</strong>
+              <div class="card-sub">${escHtml(activeName)} · CC ${escHtml(activeCc)} · ${hasSig ? 'Firma personalizada' : 'Firma predeterminada'}</div>
+              <div class="card-sub">Solo Hospitalización (Ccenizo: 8h + 2h)</div>
+            </div>
+          </div>
+          <div class="two-col" style="margin-top:8px;">
+            <button class="btn sm" id="expCcShare" type="button">Compartir</button>
+            <button class="btn sm secondary" id="expCcSave" type="button">Guardar</button>
+          </div>
+          <button class="btn sm secondary full" style="margin-top:6px;color:var(--accent-soft);" id="btnConfigBilling" type="button">
+            ✎ Configurar nombre, cédula y foto de firma
+          </button>
+        </div>
         <div class="card" style="margin-bottom:8px;">
           <div class="row-between">
             <div><strong>Documento PDF (.pdf)</strong><div class="card-sub">Calendario A4 + resumen y pago estimado</div></div>
@@ -3092,6 +3313,17 @@
         <button class="btn secondary full" id="btnCloseExp" type="button">Cerrar</button>
       `);
       document.getElementById('btnCloseExp').onclick = closeModal;
+      document.getElementById('btnConfigBilling').onclick = () => openBillingProfileModal();
+      const doCc = async (share) => {
+        try {
+          closeModal();
+          showToast('Generando Cuenta de cobro...');
+          const blob = await buildCuentaCobroBlob(y, m);
+          await shareOrDownload(blob, ccFile, share);
+        } catch (err) {
+          showToast(`Error al exportar: ${err.message}`);
+        }
+      };
       const doPdf = async (share) => {
         closeModal();
         const blob = buildPdfFromCanvas(renderExportCanvas(y, m, true));
@@ -3108,12 +3340,69 @@
         const blob = await new Promise(res => canvas.toBlob(res, 'image/png', 0.95));
         await shareOrDownload(blob, `${base}.png`, share);
       };
+      document.getElementById('expCcShare').onclick = () => doCc(true);
+      document.getElementById('expCcSave').onclick = () => doCc(false);
       document.getElementById('expPdfShare').onclick = () => doPdf(true);
       document.getElementById('expPdfSave').onclick = () => doPdf(false);
       document.getElementById('expXlsShare').onclick = () => doXls(true);
       document.getElementById('expXlsSave').onclick = () => doXls(false);
       document.getElementById('expPngShare').onclick = () => doPng(true);
       document.getElementById('expPngSave').onclick = () => doPng(false);
+    }
+
+    function openBillingProfileModal() {
+      const sigUrl = state.settings.billingSignatureDataUrl || '';
+      openModal(`
+        <div style="font-size:17px;font-weight:800;margin-bottom:4px;">Datos de Cuenta de cobro</div>
+        <p class="card-sub" style="margin-bottom:10px;">Se guardan en tu iPhone para todas tus próximas exportaciones.</p>
+        <label class="field-label">Nombre completo</label>
+        <input class="input" id="bpName" placeholder="Ej. FERNANDO RODRIGUEZ BAYONA" value="${escHtml(state.settings.billingFullName || '')}" />
+        <label class="field-label">Cédula (C.C.)</label>
+        <input class="input" id="bpDoc" inputmode="numeric" placeholder="Ej. 6662672" value="${escHtml(state.settings.billingDocumentId || '')}" />
+        <div class="two-col">
+          <div>
+            <label class="field-label">NIT</label>
+            <input class="input" id="bpNit" placeholder="890324177-5" value="${escHtml(state.settings.billingNit || CUENTA_COBRO_DEFAULT_NIT)}" />
+          </div>
+          <div>
+            <label class="field-label">Valor hora (COP)</label>
+            <input class="input" id="bpRate" type="number" placeholder="119800" value="${state.settings.billingHourlyRate || ''}" />
+          </div>
+        </div>
+        <label class="field-label">Foto de tu firma</label>
+        ${sigUrl
+          ? `<div style="background:#FFF;border-radius:10px;padding:8px;text-align:center;margin-bottom:8px;">
+               <img src="${sigUrl}" alt="Firma" style="max-width:100%;max-height:86px;object-fit:contain;" />
+             </div>`
+          : `<p class="card-sub" style="margin-bottom:8px;">Usando firma predeterminada de la plantilla. Sube una foto de tu firma en fondo blanco para reemplazarla.</p>`}
+        <div class="two-col" style="margin-bottom:12px;">
+          <button class="btn sm secondary" id="btnPickSig" type="button">${sigUrl ? 'Cambiar firma' : 'Subir foto de firma'}</button>
+          ${sigUrl ? '<button class="btn sm danger" id="btnClearSig" type="button">Quitar firma</button>' : '<div></div>'}
+        </div>
+        <div class="two-col">
+          <button class="btn secondary" id="btnBpCancel" type="button">Volver</button>
+          <button class="btn" id="btnBpSave" type="button">Guardar</button>
+        </div>
+      `);
+      document.getElementById('btnBpCancel').onclick = () => openExportModal();
+      document.getElementById('btnPickSig').onclick = () => document.getElementById('fileSignatureInput').click();
+      if (document.getElementById('btnClearSig')) {
+        document.getElementById('btnClearSig').onclick = () => {
+          state.settings.billingSignatureDataUrl = '';
+          saveState();
+          showToast('Firma personalizada eliminada.');
+          openBillingProfileModal();
+        };
+      }
+      document.getElementById('btnBpSave').onclick = () => {
+        state.settings.billingFullName = document.getElementById('bpName').value.trim();
+        state.settings.billingDocumentId = document.getElementById('bpDoc').value.trim();
+        state.settings.billingNit = document.getElementById('bpNit').value.trim();
+        state.settings.billingHourlyRate = parseInt(document.getElementById('bpRate').value, 10) || 0;
+        saveState();
+        showToast('Datos de cuenta de cobro guardados.');
+        openExportModal();
+      };
     }
 
     function openCalendarSwitcherModal() {
@@ -3581,6 +3870,34 @@
       e.target.value = '';
       if (!file) return;
       await extractScheduleWithGemini(file);
+    };
+
+    document.getElementById('fileSignatureInput').onchange = async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const imgUrl = URL.createObjectURL(file);
+        const img = await new Promise((res, rej) => {
+          const i = new Image();
+          i.onload = () => res(i);
+          i.onerror = rej;
+          i.src = imgUrl;
+        });
+        const maxW = 640, maxH = 260;
+        const scale = Math.min(1, maxW / img.width, maxH / img.height);
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(imgUrl);
+        state.settings.billingSignatureDataUrl = c.toDataURL('image/png');
+        saveState();
+        showToast('Firma guardada correctamente.');
+        openBillingProfileModal();
+      } catch (err) {
+        showToast(`Error al cargar firma: ${err.message}`);
+      }
     };
 
     document.getElementById('fileBackupInput').onchange = async (e) => {

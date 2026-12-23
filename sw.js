@@ -1,11 +1,12 @@
-const CACHE_NAME = 'turnosync-pwa-v1.7.1';
+const CACHE_NAME = 'turnosync-pwa-v1.9.0';
 const ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './apple-touch-icon.png',
   './icon-192.png',
-  './icon-512.png'
+  './icon-512.png',
+  './cuenta_cobro_hospitalizacion_template.xlsx'
 ];
 
 self.addEventListener('install', (event) => {
