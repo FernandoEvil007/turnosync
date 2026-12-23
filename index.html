@@ -1046,11 +1046,11 @@
         activeCalendarId: 1,
         nextId: 100,
         shifts: [
-          { id: 1, name: 'HospiCompleto', shortLabel: 'HospiCompleto', colorHex: '#FFF199', hours: 12, isFreeDay: false, aliases: 'hospi,hospitalizacion,hospicompleto,hc,piso', hourlyRate: 0, holidayHourlyRate: 0 },
-          { id: 2, name: 'Ccenizo', shortLabel: 'Ccenizo', colorHex: '#F47A5B', hours: 12, isFreeDay: false, aliases: 'ccenizo,cenizo,consulta,cc', hourlyRate: 0, holidayHourlyRate: 0 },
-          { id: 3, name: 'MañaHospi', shortLabel: 'MañaHospi', colorHex: '#F594A4', hours: 6, isFreeDay: false, aliases: 'manahospi,mañahospi,mh,mañana,manana', hourlyRate: 0, holidayHourlyRate: 0 },
-          { id: 4, name: 'N', shortLabel: 'N', colorHex: '#73C8F0', hours: 12, isFreeDay: false, aliases: 'n,noche,nocturno,noc', hourlyRate: 0, holidayHourlyRate: 0 },
-          { id: 5, name: 'T/N', shortLabel: 'T/N', colorHex: '#6BC4EE', hours: 12, isFreeDay: false, aliases: 't/n,tn,tarde/noche,tarde-noche,tardenoche', hourlyRate: 0, holidayHourlyRate: 0 },
+          { id: 1, name: 'HospiCompleto', shortLabel: 'HospiCompleto', colorHex: '#FFF199', hours: 8, isFreeDay: false, aliases: 'hospi,hospitalizacion,hospicompleto,hc,piso', hourlyRate: 119800, holidayHourlyRate: 0 },
+          { id: 2, name: 'Ccenizo', shortLabel: 'Ccenizo', colorHex: '#F47A5B', hours: 10, isFreeDay: false, aliases: 'ccenizo,cenizo,consulta,cc', hourlyRate: 119800, holidayHourlyRate: 0 },
+          { id: 3, name: 'MañaHospi', shortLabel: 'MañaHospi', colorHex: '#F594A4', hours: 6, isFreeDay: false, aliases: 'manahospi,mañahospi,mh,mañana,manana', hourlyRate: 119800, holidayHourlyRate: 0 },
+          { id: 4, name: 'N', shortLabel: 'N', colorHex: '#73C8F0', hours: 13, isFreeDay: false, aliases: 'n,noche,nocturno,noc', hourlyRate: 119800, holidayHourlyRate: 0 },
+          { id: 5, name: 'T/N', shortLabel: 'T/N', colorHex: '#6BC4EE', hours: 19, isFreeDay: false, aliases: 't/n,tn,tarde/noche,tarde-noche,tardenoche', hourlyRate: 119800, holidayHourlyRate: 0 },
           { id: 6, name: 'Libre', shortLabel: 'Libre', colorHex: '#C5E1A5', hours: 0, isFreeDay: true, aliases: 'libre,descanso,l,d,off,vacaciones', hourlyRate: 0, holidayHourlyRate: 0 }
         ],
         assignments: { 1: {} },
@@ -1062,7 +1062,8 @@
           billingDocumentId: '',
           billingNit: '',
           billingHourlyRate: 0,
-          billingSignatureDataUrl: ''
+          billingSignatureDataUrl: '',
+          defaultsMigratedV193: true
         },
         viewYear: now.getFullYear(),
         viewMonth: now.getMonth() + 1
@@ -1075,11 +1076,32 @@
         if (!raw) return defaultState();
         const parsed = JSON.parse(raw);
         const def = defaultState();
-        return {
+        const merged = {
           ...def,
           ...parsed,
-          settings: { ...def.settings, ...(parsed.settings || {}) }
+          settings: { ...def.settings, ...(parsed.settings || {}), defaultsMigratedV193: Boolean(parsed.settings && parsed.settings.defaultsMigratedV193) }
         };
+        // One-time non-destructive upgrade for existing users still on untouched legacy 12h/$0 defaults
+        if (!merged.settings.defaultsMigratedV193 && Array.isArray(merged.shifts)) {
+          const defaultHoursById = { 1: 8, 2: 10, 3: 6, 4: 13, 5: 19 };
+          merged.shifts = merged.shifts.map(sh => {
+            if (!sh || sh.isFreeDay) return sh;
+            const targetH = defaultHoursById[sh.id];
+            if (!targetH) return sh;
+            const next = { ...sh };
+            const isLegacyUntouchedHours = (sh.id === 3 ? Number(sh.hours) === 6 : Number(sh.hours) === 12);
+            if (isLegacyUntouchedHours && (!Number(sh.hourlyRate) || Number(sh.hourlyRate) === 0)) {
+              next.hours = targetH;
+            }
+            if (!Number(next.hourlyRate) || Number(next.hourlyRate) === 0) {
+              next.hourlyRate = 119800;
+            }
+            return next;
+          });
+          merged.settings.defaultsMigratedV193 = true;
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch {}
+        }
+        return merged;
       } catch {
         return defaultState();
       }
@@ -2520,25 +2542,53 @@
       return [...new Set(list.filter(Boolean))];
     }
     function isShiftUciOrNight(s) {
+      if (s.isFreeDay) return false;
+      const h = Number(s.hours) || 0;
       const n = normText(s.name), sh = normText(s.shortLabel);
-      return n.includes('uci') || sh.includes('uci') || n === 'n' || n === 'noche' || n === 'nocturno' || n === 't/n' || n === 'tn' || n.includes('tarde');
+      const toks = shiftAllTokens(s);
+      const hasExplicitUciNight =
+        n.includes('uci') || sh.includes('uci') ||
+        n === 'n' || n === 'noche' || n === 'nocturno' || n === 'noc' ||
+        n === 't/n' || n === 'tn' ||
+        n.includes('tarde/noche') || n.includes('tarde-noche') || n.includes('tardenoche');
+      if (hasExplicitUciNight) return true;
+
+      const hasExplicitHospi = toks.some(t =>
+        t.includes('hospi') || t.includes('cenizo') || t.includes('piso') || t.includes('planta') ||
+        t === 'hc' || t === 'cc' || t === 'mh' || t.includes('manana')
+      );
+      if (hasExplicitHospi) return false;
+
+      if (h >= 12.5) return true;
+      if ((s.id === 4 || s.id === 5) && Math.abs(h - 6) >= 0.01 && Math.abs(h - 8) >= 0.01 && Math.abs(h - 10) >= 0.01) return true;
+      return false;
     }
     function isShiftCcenizo(s) {
       if (s.isFreeDay || isShiftUciOrNight(s)) return false;
+      const h = Number(s.hours) || 0;
+      if (h <= 0) return false;
       const toks = shiftAllTokens(s);
       if (toks.some(t => t.includes('cenizo') || t === 'cc')) return true;
-      return s.id === 2 && !toks.some(t => t.includes('hospi') || t.includes('manana'));
+      if (Math.abs(h - 10) < 0.01) return true;
+      return s.id === 2 && Math.abs(h - 6) >= 0.01 && Math.abs(h - 8) >= 0.01;
     }
     function isShiftManaHospi(s) {
       if (s.isFreeDay || isShiftUciOrNight(s) || isShiftCcenizo(s)) return false;
+      const h = Number(s.hours) || 0;
+      if (h <= 0) return false;
       const toks = shiftAllTokens(s);
       if (toks.some(t => t.includes('manahospi') || t === 'mh' || t.includes('manana') || (t.includes('mana') && t.includes('hospi')))) return true;
-      return s.id === 3 && !toks.some(t => t.includes('hospicompleto') || t === 'hc');
+      if (Math.abs(h - 6) < 0.01) return true;
+      return s.id === 3 && Math.abs(h - 8) >= 0.01 && Math.abs(h - 10) >= 0.01;
     }
     function isShiftHospiCompleto(s) {
       if (s.isFreeDay || isShiftUciOrNight(s) || isShiftCcenizo(s) || isShiftManaHospi(s)) return false;
+      const h = Number(s.hours) || 0;
+      if (h <= 0) return false;
       const toks = shiftAllTokens(s);
-      return toks.some(t => t.includes('hospi') || t.includes('piso') || t === 'hc') || s.id === 1;
+      if (toks.some(t => t.includes('hospi') || t.includes('piso') || t.includes('planta') || t === 'hc')) return true;
+      if (Math.abs(h - 8) < 0.01) return true;
+      return s.id === 1 && Math.abs(h - 6) >= 0.01 && Math.abs(h - 10) >= 0.01;
     }
 
     function extractHospitalizacionBlocks(y, m, calMap, shifts, hourlyRateOverride = 0) {
@@ -2563,7 +2613,9 @@
       const b2 = [...new Set(mana6h)].sort((a, b) => a - b);
       const b3 = [...new Set(cenizo2h)].sort((a, b) => a - b);
       const totalHours = b1.length * 8 + b2.length * 6 + b3.length * 2;
-      const hospiShift = shifts.find(s => isShiftHospiCompleto(s) && s.hourlyRate > 0);
+      const hospiShift =
+        shifts.find(s => isShiftHospiCompleto(s) && s.hourlyRate > 0) ||
+        shifts.find(s => (isShiftManaHospi(s) || isShiftCcenizo(s)) && s.hourlyRate > 0);
       const hourlyRate = (hourlyRateOverride > 0 ? hourlyRateOverride : (hospiShift ? Math.round(hospiShift.hourlyRate) : CUENTA_COBRO_DEFAULT_RATE));
       return { hospi8hDays: b1, mana6hDays: b2, cenizo2hDays: b3, totalHours, hourlyRate, totalPay: totalHours * hourlyRate };
     }
@@ -3187,7 +3239,7 @@
     function openShiftEditorModal(existingShift, onAfterSave) {
       const s = existingShift
         ? { ...existingShift }
-        : { id: 0, name: '', shortLabel: '', colorHex: SWATCH_COLORS[6], hours: 12, isFreeDay: false, aliases: '', hourlyRate: 0, holidayHourlyRate: 0 };
+        : { id: 0, name: '', shortLabel: '', colorHex: SWATCH_COLORS[6], hours: 8, isFreeDay: false, aliases: '', hourlyRate: 119800, holidayHourlyRate: 0 };
 
       function renderEditor() {
         const estNormal = (!s.isFreeDay && s.hours > 0 && s.hourlyRate > 0) ? formatCop(s.hours * s.hourlyRate) : null;
@@ -3614,7 +3666,7 @@
           <div class="card" style="text-align:center;">
             <div style="font-size:15px;font-weight:800;color:var(--accent-soft);">TurnoSync</div>
             <div style="font-size:13px;font-weight:700;color:var(--text);margin-top:4px;">Autor: Fernando Rodríguez Bayona</div>
-            <div style="font-size:11px;color:var(--muted);margin-top:2px;">v1.9.2 · Gestión de horarios médicos</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;">v1.9.3 · Gestión de horarios médicos</div>
           </div>
         `;
         document.getElementById('btnSaveAliases').onclick = () => {
