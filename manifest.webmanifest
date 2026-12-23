@@ -1,0 +1,26 @@
+{
+  "name": "TurnoSync — Horario Médico",
+  "short_name": "TurnoSync",
+  "description": "Horario médico mensual con turnos personalizados, importación de Excel UCI/Hospitalización, festivos automáticos de Colombia, estimado de pagos y exportación a PDF/Excel/PNG.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1C262B",
+  "theme_color": "#263238",
+  "lang": "es-CO",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
