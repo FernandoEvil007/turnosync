@@ -2515,9 +2515,31 @@
     const CC_B3_SLOTS = [22, 23, 24].flatMap(r => CC_DAY_COLS.map(c => `${c}${r}`));
     const CC_B4_SLOTS = [26, 27, 28].flatMap(r => CC_DAY_COLS.map(c => `${c}${r}`));
 
-    function isShiftCcenizo(s) { return normText(s.name).includes('cenizo'); }
-    function isShiftHospiCompleto(s) { const n = normText(s.name); return n.includes('hospicompleto') || n === 'hc'; }
-    function isShiftManaHospi(s) { const n = normText(s.name); return n.includes('manahospi') || n === 'mh'; }
+    function shiftAllTokens(s) {
+      const list = [normText(s.name), normText(s.shortLabel), ...String(s.aliases || '').split(/[,;]/).map(normText)];
+      return [...new Set(list.filter(Boolean))];
+    }
+    function isShiftUciOrNight(s) {
+      const n = normText(s.name), sh = normText(s.shortLabel);
+      return n.includes('uci') || sh.includes('uci') || n === 'n' || n === 'noche' || n === 'nocturno' || n === 't/n' || n === 'tn' || n.includes('tarde');
+    }
+    function isShiftCcenizo(s) {
+      if (s.isFreeDay || isShiftUciOrNight(s)) return false;
+      const toks = shiftAllTokens(s);
+      if (toks.some(t => t.includes('cenizo') || t === 'cc')) return true;
+      return s.id === 2 && !toks.some(t => t.includes('hospi') || t.includes('manana'));
+    }
+    function isShiftManaHospi(s) {
+      if (s.isFreeDay || isShiftUciOrNight(s) || isShiftCcenizo(s)) return false;
+      const toks = shiftAllTokens(s);
+      if (toks.some(t => t.includes('manahospi') || t === 'mh' || t.includes('manana') || (t.includes('mana') && t.includes('hospi')))) return true;
+      return s.id === 3 && !toks.some(t => t.includes('hospicompleto') || t === 'hc');
+    }
+    function isShiftHospiCompleto(s) {
+      if (s.isFreeDay || isShiftUciOrNight(s) || isShiftCcenizo(s) || isShiftManaHospi(s)) return false;
+      const toks = shiftAllTokens(s);
+      return toks.some(t => t.includes('hospi') || t.includes('piso') || t === 'hc') || s.id === 1;
+    }
 
     function extractHospitalizacionBlocks(y, m, calMap, shifts, hourlyRateOverride = 0) {
       const shiftMap = new Map(shifts.map(s => [s.id, s]));
@@ -3592,7 +3614,7 @@
           <div class="card" style="text-align:center;">
             <div style="font-size:15px;font-weight:800;color:var(--accent-soft);">TurnoSync</div>
             <div style="font-size:13px;font-weight:700;color:var(--text);margin-top:4px;">Autor: Fernando Rodríguez Bayona</div>
-            <div style="font-size:11px;color:var(--muted);margin-top:2px;">v1.9.1 · Gestión de horarios médicos</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;">v1.9.2 · Gestión de horarios médicos</div>
           </div>
         `;
         document.getElementById('btnSaveAliases').onclick = () => {
